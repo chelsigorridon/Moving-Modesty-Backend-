@@ -1,5 +1,6 @@
 import "server-only";
 import { deductPaidStock } from "@/lib/catalogue-storefront";
+import { settleOrderDiscount } from "@/lib/discount-customer";
 
 import { and, eq } from "drizzle-orm";
 import { requireDatabase } from "@/lib/db";
@@ -171,7 +172,7 @@ export async function processPayFastNotification(request: Request, rawBody: stri
   const verifiedAt = new Date();
 
   return database.transaction(async (transaction) => {
-    const [lockedOrder] = await transaction.select({ status: orders.status, paymentStatus: orders.paymentStatus, total: orders.total })
+    const [lockedOrder] = await transaction.select({ status: orders.status, paymentStatus: orders.paymentStatus, total: orders.total, inventoryIssue:orders.inventoryIssue })
       .from(orders).where(eq(orders.id, payment.orderId)).for("update").limit(1);
     const [lockedPayment] = await transaction.select({ status: payments.status, amount: payments.amount, providerPaymentId: payments.providerPaymentId, provider: payments.provider })
       .from(payments).where(eq(payments.id, payment.id)).limit(1);
@@ -189,9 +190,10 @@ export async function processPayFastNotification(request: Request, rawBody: stri
         throw new PayFastNotificationError("The PayFast transaction reference does not match.", 400, "transaction reference", merchantPaymentId);
       }
       // Delayed FAILED/PENDING callbacks can never undo a verified payment.
-      if (lockedOrder.paymentStatus === "paid" && !courierTest) await enqueuePaidBobGoOrder(transaction, payment.orderId);
+      if (lockedOrder.paymentStatus === "paid" && !courierTest && !lockedOrder.inventoryIssue?.startsWith("DISCOUNT_REVIEW:")) await enqueuePaidBobGoOrder(transaction, payment.orderId);
       return { duplicate: true, paymentStatus: lockedOrder.paymentStatus, orderId: payment.orderId, courierTest: Boolean(courierTest) };
     }
+    const discountIssue = !courierTest && nextStatus !== "pending" ? await settleOrderDiscount(transaction,payment.orderId,nextStatus === "paid") : null;
     await transaction
       .update(payments)
       .set({
@@ -210,11 +212,12 @@ export async function processPayFastNotification(request: Request, rawBody: stri
       .set({
         paymentStatus: nextStatus,
         paymentReference: providerPaymentId,
+        ...(discountIssue ? {inventoryIssue:discountIssue} : {}),
         updatedAt: verifiedAt,
       })
       .where(eq(orders.id, payment.orderId));
 
-    if (nextStatus === "paid" && lockedOrder.status === "new") {
+    if (nextStatus === "paid" && lockedOrder.status === "new" && !discountIssue) {
       if (!courierTest) await deductPaidStock(transaction, payment.orderId);
       const [confirmed] = await transaction
         .update(orders)
@@ -230,7 +233,7 @@ export async function processPayFastNotification(request: Request, rawBody: stri
         });
       }
     }
-    if (nextStatus === "paid" && !courierTest) await enqueuePaidBobGoOrder(transaction, payment.orderId);
+    if (nextStatus === "paid" && !courierTest && !discountIssue) await enqueuePaidBobGoOrder(transaction, payment.orderId);
     return { duplicate: false, paymentStatus: nextStatus, orderId: payment.orderId, courierTest: Boolean(courierTest) };
   });
 }

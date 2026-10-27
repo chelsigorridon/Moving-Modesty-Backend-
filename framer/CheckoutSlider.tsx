@@ -413,7 +413,10 @@ function setupSlider(root: HTMLElement): Cleanup | null {
             disabled: disposed || recoveryInFlight || paymentConfirmed || requestInFlight || animating || openingPayment || activeIndex !== 3,
             label: paymentConfirmed ? "Payment confirmed" : recoveryInFlight ? "Checking payment…" : openingPayment ? "Opening PayFast…" : paymentLocked ? "Check payment status" : "Pay securely",
             canEdit: !disposed && !recoveryInFlight && !paymentConfirmed && !paymentLocked && !requestInFlight && !animating && !openingPayment,
-            message: feedbackMessage, tone: feedbackTone }
+            message: feedbackMessage, tone: feedbackTone,
+            checkoutEmail: fieldValue(root, "checkoutEmail").toLowerCase(),
+            discountLocked: paymentLocked || paymentConfirmed || openingPayment,
+            recovering: recoveryInFlight }
         const encoded = JSON.stringify(state)
         if (encoded === lastPaymentState) return
         lastPaymentState = encoded
@@ -474,7 +477,7 @@ function setupSlider(root: HTMLElement): Cleanup | null {
                 fields, fulfilmentMethod, discountCode: readDiscountCode(), savedAt: Date.now(), cart: JSON.parse(window.localStorage.getItem(CART_KEY) || "[]") }))
         } catch { /* Server recovery remains available if storage is restricted. */ }
     }
-    const onFieldChange = () => { validateFields(); saveDraft() }
+    const onFieldChange = () => { validateFields(); saveDraft(); publishPaymentState() }
     root.addEventListener("input", onFieldChange)
     root.addEventListener("change", onFieldChange)
     window.addEventListener(DISCOUNT_EVENT, saveDraft)
@@ -730,7 +733,7 @@ function setupSlider(root: HTMLElement): Cleanup | null {
             }
             orderReference = data.order.orderNumber
             saveDraft()
-            window.dispatchEvent(new CustomEvent("moving-modesty-order-updated", { detail: { ...data.order, items: payload.items } }))
+            window.dispatchEvent(new CustomEvent("moving-modesty-order-updated", { detail: { ...data.order, items: payload.items, customer: payload.customer } }))
             return true
         } catch (error) {
             showFeedback(error instanceof Error ? error.message : "Your order could not be saved.")
@@ -1030,6 +1033,9 @@ function setupSlider(root: HTMLElement): Cleanup | null {
                     throw new Error("Another checkout was started in this browser. This order has not changed and your current cart is safe. Please contact us if you need help confirming payment.")
                 }
                 const session = data.session
+                // A verified saved checkout owns its payment email. Never bind
+                // a recovered/frozen discount to a stale browser-draft email.
+                restoreField(root, "checkoutEmail", String(session.customer.email))
                 // Restore the server's saved code, never a possibly stale browser discount amount.
                 if (session.discountSnapshot?.code) window.sessionStorage.setItem(DISCOUNT_CODE_KEY, session.discountSnapshot.code)
                 else window.sessionStorage.removeItem(DISCOUNT_CODE_KEY)

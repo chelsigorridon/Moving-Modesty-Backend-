@@ -28,7 +28,7 @@ export async function withCatalogueFramer<T>(work: (client: Client, ensureActive
   catch (error) {
     // Connection/readiness failures happen before any CMS write. Preserve the
     // live product and return a useful, allowlisted message, never SDK secrets.
-    if (!workStarted) throw new CataloguePublishPreflightError(framerPreflightMessage(error));
+    if (!workStarted) throw new CataloguePublishPreflightError(framerPreflightMessage(error), { cause: error });
     throw error;
   }
   finally { if (timer) clearTimeout(timer); expired = true; if (client) await Promise.race([client.disconnect().catch(() => undefined), new Promise<void>(resolve => setTimeout(resolve, 1500))]); }

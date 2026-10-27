@@ -18,6 +18,7 @@ test("invalid PayFast signature cannot write payment metadata or attach an untru
   const notification = execute("lib/integrations/payfast/notification.ts", {
     "server-only": {}, "@/lib/catalogue-storefront": { deductPaidStock: forbidden }, "drizzle-orm": {},
     "@/lib/db": { requireDatabase: forbidden }, "@/lib/db/schema": {}, "@/lib/checkout-safety": {},
+    "@/lib/discount-customer": { settleOrderDiscount: forbidden },
     "@/lib/integrations/bobgo/order-sync": { enqueuePaidBobGoOrder: forbidden },
     "./configuration": { requirePayFastConfiguration: () => ({ merchantId: "TEST", passphrase: "TEST-ONLY" }) },
     "./signature": { createPayFastNotificationSignature: () => "TEST-EXPECTED", signaturesMatch: () => false }, "./source": {},

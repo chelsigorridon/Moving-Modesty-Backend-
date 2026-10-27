@@ -14,7 +14,7 @@ import {
 } from "./db/schema";
 import { type CheckoutCatalogueItem } from "./checkout-catalogue";
 import { resolveLiveCheckoutItem } from "./catalogue-storefront";
-import { checkoutPricing } from "./discounts";
+import { checkoutPricing, prepareDiscountCustomer } from "./discounts";
 import { resolveVerifiedPackage } from "./shipping/packages";
 import { isLiveCourierTestNumber } from "./live-courier-test";
 
@@ -57,6 +57,7 @@ export async function upsertCheckoutOrder(input: CheckoutOrderInput, database = 
     quantity,
   })));
   const email = input.customer.email.toLowerCase();
+  const discountCustomer = input.discountCode ? await prepareDiscountCustomer(input.discountCode,email,database) : undefined;
   const deliveryMethod = input.fulfilmentMethod === "delivery"
     ? "courier"
     : input.fulfilmentMethod === "collection"
@@ -77,7 +78,8 @@ export async function upsertCheckoutOrder(input: CheckoutOrderInput, database = 
     if (existingOrder) assertCheckoutEditable(existingOrder);
     const [attempt] = existingOrder ? await transaction.select({ id: payments.id, providerStatus: payments.providerStatus }).from(payments).where(eq(payments.orderId, existingOrder.id)).limit(1) : [];
     const quote = await checkoutPricing(input.discountCode, lines.map(line => ({ sku: line.product.sku, productId: line.product.productId, lineTotal: line.lineTotal })),
-      input.fulfilmentMethod, transaction, existingOrder?.discountSnapshot, Boolean(attempt && attempt.providerStatus !== "CHECKOUT_ERROR"), true);
+      input.fulfilmentMethod, transaction, existingOrder?.discountSnapshot, Boolean(attempt && attempt.providerStatus !== "CHECKOUT_ERROR"), true,
+      discountCustomer ? {...discountCustomer,orderId:existingOrder?.id} : undefined);
     const { subtotal, deliveryFee, total, discountAmount, discountSnapshot } = quote;
     if (existingOrder) {
       if (attempt) {

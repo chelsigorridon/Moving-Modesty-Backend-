@@ -128,23 +128,22 @@ test("an unverified return blocks editing and a second payment until status is c
   } finally { page.close(); }
 });
 
-test("Mailchimp stays pending until its actual callback and rejects provider/network errors", async () => {
-  for (const result of ["success", "error", "network"]) {
-    const dom = new JSDOM("", { url: "https://holistic-brand-492217.framer.app/", runScripts: "outside-only" });
-    try {
-      const { submitMailchimpSignup } = load(dom, "MailchimpSignup.tsx", "submitMailchimpSignup");
-      const data = new dom.window.FormData(); data.set("EMAIL", "test@example.com"); data.set("FNAME", "Test");
-      let settled = false;
-      const promise = submitMailchimpSignup(data, new AbortController().signal).then(() => { settled = true; });
-      await Promise.resolve(); assert.equal(settled, false);
-      const script = dom.window.document.querySelector("script")!;
-      const callback = new URL(script.src).searchParams.get("c")!;
-      if (result === "network") script.dispatchEvent(new dom.window.Event("error"));
-      else (dom.window as any)[callback]({ result, msg: "<b>Invalid email</b>" });
-      if (result === "success") await promise;
-      else await assert.rejects(promise, /signup|Signup/);
-      assert.equal(dom.window.document.querySelector("script"), null);
-      assert.equal((dom.window as any)[callback], undefined);
-    } finally { dom.window.close(); }
-  }
+test("existing Mailchimp signup keeps CAPTCHA in its native POST flow and never fabricates success", () => {
+  const dom = new JSDOM("", { url: "https://movingmodesty.com/", runScripts: "outside-only" });
+  try {
+    const { MailchimpSignup } = load(dom, "MailchimpSignup.tsx", "MailchimpSignup");
+    const html = require("react-dom/server").renderToStaticMarkup(require("react").createElement(MailchimpSignup, {}));
+    const result = new JSDOM(html), form = result.window.document.querySelector("form")!;
+    assert.equal(form.method, "post"); assert.equal(form.target, "_blank");
+    assert.equal(new URL(form.action).hostname, "gmail.us4.list-manage.com");
+    assert.equal(new URL(form.action).searchParams.get("id"), "fa50c9edf6");
+    assert.equal(form.querySelector<HTMLInputElement>('[name="EMAIL"]')!.required, true);
+    assert.match(form.textContent!, /Complete verification in the Mailchimp tab/);
+    assert.match(form.textContent!, /confirm your email/);
+    assert.equal(result.window.document.querySelector("script"), null);
+    const source = readFileSync(new URL("../framer/MailchimpSignup.tsx", import.meta.url), "utf8");
+    assert.doesNotMatch(source, /post-json|submitMailchimpSignup|setTimeout|MAILCHIMP_API_KEY/);
+    assert.equal(form.checkValidity(), false);
+    result.window.close();
+  } finally { dom.window.close(); }
 });

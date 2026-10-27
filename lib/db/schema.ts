@@ -1,4 +1,5 @@
-import { boolean, integer, jsonb, numeric, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, integer, jsonb, numeric, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import type { CatalogueDocument } from "../catalogue-input";
 import type { DiscountSnapshot } from "../discount-input";
 import type { CourierEndpoint, CourierPlan } from "../delivery-input";
@@ -131,6 +132,8 @@ export const discounts = pgTable("discounts", {
   type: text("type").notNull(),
   value: numeric("value", { precision: 12, scale: 2 }).notNull(),
   active: boolean("active").default(false).notNull(),
+  firstPurchaseOnly: boolean("first_purchase_only").default(false).notNull(),
+  newsletterOnly: boolean("newsletter_only").default(false).notNull(),
   productIds: jsonb("product_ids").$type<string[]>().default([]).notNull(),
   minimumSpend: numeric("minimum_spend", { precision: 12, scale: 2 }).default("0").notNull(),
   startsAt: timestamp("starts_at", { withTimezone: true }),
@@ -181,6 +184,19 @@ export const orders = pgTable("orders", {
 }, (table) => [
   uniqueIndex("orders_order_number_idx").on(table.orderNumber),
   uniqueIndex("orders_checkout_token_idx").on(table.checkoutToken),
+]);
+
+export const discountCustomerClaims = pgTable("discount_customer_claims", {
+  id:uuid("id").defaultRandom().primaryKey(),discountId:uuid("discount_id").notNull().references(()=>discounts.id),
+  emailKey:text("email_key").notNull(),code:text("code").notNull(),orderId:uuid("order_id").notNull().references(()=>orders.id),
+  state:text("state").notNull(),firstPurchaseOnly:boolean("first_purchase_only").default(false).notNull(),...timestamps,
+  expiresAt:timestamp("expires_at",{withTimezone:true}).notNull().default(sql`now()+interval '30 minutes'`),
+},table=>[
+  check("discount_customer_state",sql`${table.state} in ('reserved','consumed','released')`),
+  uniqueIndex("discount_customer_order_idx").on(table.orderId),
+  uniqueIndex("discount_customer_active_id").on(table.discountId,table.emailKey).where(sql`${table.state}<>'released'`),
+  uniqueIndex("discount_customer_active_code").on(table.code,table.emailKey).where(sql`${table.state}<>'released'`),
+  uniqueIndex("discount_customer_first_purchase").on(table.emailKey).where(sql`${table.firstPurchaseOnly} and ${table.state}<>'released'`),
 ]);
 
 export const orderItems = pgTable("order_items", {

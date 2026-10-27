@@ -27,7 +27,8 @@ test("Framer summary applies server-validated discounts, rechecks fulfilment, re
     require: (name: string) => name === "framer" ? { addPropertyControls() {}, ControlType: {}, useIsStaticRenderer: () => false } : require(name),
     fetch: async (_url: string, options: any) => {
       const payload = JSON.parse(options.body); requests.push(payload);
-      assert.deepEqual(Object.keys(payload).sort(), ["code", "fulfilmentMethod", "items"]);
+      assert.deepEqual(Object.keys(payload).sort(), ["code", "email", "fulfilmentMethod", "items"]);
+      assert.equal(payload.email, "summary@example.test");
       if (fail) return Response.json({ error: "Code unavailable" }, { status: 400 });
       const fee = payload.fulfilmentMethod === "delivery" ? 99 : 0;
       return Response.json({ quote: { subtotal: 420, deliveryFee: fee, discountAmount: 42, discountSnapshot: { code: "SALE" }, total: 378 + fee } });
@@ -36,6 +37,7 @@ test("Framer summary applies server-validated discounts, rechecks fulfilment, re
   const root = require("react-dom/client").createRoot(dom.window.document.getElementById("root"));
   const doc = dom.window.document;
   const button = (text: string) => { const element = [...doc.querySelectorAll("button")].find(button => button.textContent === text); assert.ok(element); element.click(); };
+  dom.window.addEventListener("moving-modesty-checkout-payment-state-request", () => dom.window.dispatchEvent(new dom.window.CustomEvent("moving-modesty-checkout-payment-state", { detail: { connected: true, atPayment: false, disabled: true, label: "Pay securely", checkoutEmail: "summary@example.test" } })));
   try {
     await act(async () => root.render(React.createElement(exports.default, { discountsEnabled: true, apiBaseUrl: "https://test.invalid" })));
     assert.equal(doc.querySelectorAll("form").length, 1, "discount entry must not nest a form inside checkout");
@@ -48,6 +50,7 @@ test("Framer summary applies server-validated discounts, rechecks fulfilment, re
     assert.match(doc.body.textContent!, /Discount \(SALE\).*R42.00.*TotalR477.00/);
     assert.equal(dom.window.sessionStorage.getItem(discountKey), "SALE");
     await act(async () => { dom.window.localStorage.setItem(methodKey, "collection"); dom.window.dispatchEvent(new dom.window.CustomEvent("moving-modesty-fulfilment-updated", { detail: "collection" })); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
     assert.equal(requests.length, 2); assert.match(doc.body.textContent!, /TotalR378.00/);
     await act(async () => {
       dom.window.sessionStorage.setItem(discountKey, "OLD"); dom.window.dispatchEvent(new dom.window.CustomEvent("moving-modesty-discount-updated"));
@@ -57,6 +60,7 @@ test("Framer summary applies server-validated discounts, rechecks fulfilment, re
     assert.match(doc.body.textContent!, /Discount \(OLD\).*R63.00.*TotalR357.00/);
     fail = true;
     await act(async () => { dom.window.localStorage.setItem(cartKey, JSON.stringify([{ ...cart[0], quantity: 2 }])); dom.window.dispatchEvent(new dom.window.CustomEvent("moving-modesty-cart-updated")); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
     assert.match(doc.querySelector('[role="alert"]')?.textContent || "", /Code unavailable/);
     assert.equal(dom.window.sessionStorage.getItem(discountKey), null);
     assert.match(doc.body.textContent!, /TotalR840.00/);

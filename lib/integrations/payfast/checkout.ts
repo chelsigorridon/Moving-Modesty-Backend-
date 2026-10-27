@@ -7,7 +7,8 @@ import { requireDatabase } from "@/lib/db";
 import { addresses, customers, orderItems, orders, payments } from "@/lib/db/schema";
 import { checkoutOrderSchema } from "@/lib/checkout-input";
 import { isPaymentFinal, readOrderCustomer } from "@/lib/checkout-safety";
-import { checkoutPricing } from "@/lib/discounts";
+import { checkoutPricing, prepareDiscountCustomer } from "@/lib/discounts";
+import { reserveOrderDiscount } from "@/lib/discount-customer";
 import { DiscountValidationError } from "@/lib/discount-input";
 import { requirePayFastConfiguration } from "./configuration";
 import { createPayFastSignature, type PayFastField } from "./signature";
@@ -102,6 +103,11 @@ export async function createPayFastCheckout(input: PayFastCheckoutInput, request
   if (isLiveCourierTestNumber(input.orderNumber)) throw new PayFastCheckoutError("Use the private owner TEST payment page, not customer checkout.", 409);
   const configuration = requirePayFastConfiguration();
   const database = requireDatabase();
+  const [identity] = await database.select({email:customers.email,customerSnapshot:orders.customerSnapshot,discountSnapshot:orders.discountSnapshot})
+    .from(orders).innerJoin(customers,eq(orders.customerId,customers.id))
+    .where(and(eq(orders.orderNumber,input.orderNumber),eq(orders.checkoutToken,input.checkoutToken))).limit(1);
+  const discountCustomer = identity ? await prepareDiscountCustomer(identity.discountSnapshot?.code,
+    identity.customerSnapshot?.email || identity.email,database) : undefined;
   return database.transaction(async (transaction) => {
   // One lock order across checkout edits, payment creation, returns and ITNs.
   // No PayFast network request is made while this transaction is open.
@@ -165,7 +171,8 @@ export async function createPayFastCheckout(input: PayFastCheckoutInput, request
   const [attempt] = await transaction.select({ providerStatus: payments.providerStatus }).from(payments).where(eq(payments.orderId, order.id)).limit(1);
   let quote;
   try { quote = await checkoutPricing(order.discountSnapshot?.code, pricedLines, fulfilmentMethod, transaction,
-    order.discountSnapshot, Boolean(attempt && attempt.providerStatus !== "CHECKOUT_ERROR"), true); }
+    order.discountSnapshot, Boolean(attempt && attempt.providerStatus !== "CHECKOUT_ERROR"), true,
+    discountCustomer ? {...discountCustomer,orderId:order.id} : undefined); }
   catch (error) { if (error instanceof DiscountValidationError) throw new PayFastCheckoutError(error.message, 409); throw error; }
   if (
     cents(order.subtotal) !== cents(quote.subtotal) ||
@@ -183,6 +190,8 @@ export async function createPayFastCheckout(input: PayFastCheckoutInput, request
   }
 
   const checkoutStartedAt = new Date();
+  try { await reserveOrderDiscount(transaction,order.id); }
+  catch(error) { if(error instanceof DiscountValidationError) throw new PayFastCheckoutError(error.message,409); throw error; }
     await transaction
       .insert(payments)
       .values({

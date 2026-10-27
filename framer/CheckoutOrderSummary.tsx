@@ -44,6 +44,9 @@ interface PaymentActionState {
     canEdit?: boolean
     message?: string
     tone?: "error" | "success"
+    checkoutEmail?: string
+    discountLocked?: boolean
+    recovering?: boolean
 }
 type DiscountQuote = { subtotal: number; deliveryFee: number; total: number; discountAmount: number; discountSnapshot?: { code: string } | null; fingerprint: string }
 function summarySku(item: CartItem) {
@@ -56,8 +59,8 @@ function summarySku(item: CartItem) {
     const suffix = size === "small" ? "S" : size === "large" ? "L" : size.includes("one size") ? "OS" : size.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").toUpperCase()
     return base && suffix ? `${base}-${suffix}` : ""
 }
-function discountFingerprint(cart: CartItem[], method: FulfilmentMethod) {
-    return JSON.stringify({ method, items: cart.map(item => [summarySku(item), item.quantity, item.price]).sort() })
+function discountFingerprint(cart: CartItem[], method: FulfilmentMethod, email: string) {
+    return JSON.stringify({ method, email: email.trim().toLowerCase(), items: cart.map(item => [summarySku(item), item.quantity, item.price]).sort() })
 }
 function storedDiscountCode() {
     try { return window.sessionStorage.getItem(DISCOUNT_CODE_KEY) || "" } catch { return "" }
@@ -193,7 +196,8 @@ export default function CheckoutOrderSummary(props: Props) {
     const discountRequest = useRef<AbortController | null>(null)
     const recoveredOrder = useRef(false)
     const currentFingerprint = useRef("")
-    const fingerprint = discountFingerprint(items, fulfilmentMethod)
+    const checkoutEmail = useRef("")
+    const fingerprint = discountFingerprint(items, fulfilmentMethod, paymentAction.checkoutEmail || "")
     currentFingerprint.current = fingerprint
 
     useEffect(() => {
@@ -201,9 +205,19 @@ export default function CheckoutOrderSummary(props: Props) {
         const receivePaymentState = (event: Event) => {
             const state = (event as CustomEvent<PaymentActionState>).detail
             if (!state || typeof state.label !== "string") return
+            const email = typeof state.checkoutEmail === "string" ? state.checkoutEmail.trim().toLowerCase() : ""
+            if (email !== checkoutEmail.current) {
+                // Invalidate immediately, even before React commits this event.
+                // A slow response for the previous email must never be applied.
+                checkoutEmail.current = email
+                currentFingerprint.current = discountFingerprint(readCart(), readFulfilmentMethod(), email)
+                discountRequest.current?.abort()
+                setCheckingCode(false); setDiscountQuote(null); setDiscountError("")
+            }
             setPaymentAction({ connected: state.connected === true, atPayment: state.atPayment === true,
                 disabled: state.disabled !== false, label: state.label, canEdit: state.canEdit === true,
-                message: typeof state.message === "string" ? state.message : "", tone: state.tone === "success" ? "success" : "error" })
+                message: typeof state.message === "string" ? state.message : "", tone: state.tone === "success" ? "success" : "error",
+                checkoutEmail: email, discountLocked: state.discountLocked === true, recovering: state.recovering === true })
         }
         window.addEventListener(PAYMENT_STATE_EVENT, receivePaymentState)
         // Either component may mount first; request the controller's current state.
@@ -235,6 +249,8 @@ export default function CheckoutOrderSummary(props: Props) {
             if (!order || !Number.isFinite(Number(order.total))) return
             const method = order.fulfilmentMethod || order.method
             if (method && method !== readFulfilmentMethod()) return
+            const savedEmail = typeof order.customer?.email === "string" ? order.customer.email.trim().toLowerCase() : checkoutEmail.current
+            if (savedEmail !== checkoutEmail.current) return
             recoveredOrder.current = true
             const cart = readCart()
             const currentLines = cart.map(item => `${summarySku(item).toUpperCase()}:${item.quantity}`).sort()
@@ -249,7 +265,7 @@ export default function CheckoutOrderSummary(props: Props) {
             setAppliedCode(savedCode); setCode(savedCode); setCheckingCode(false); setDiscountError("")
             setDiscountQuote({ subtotal: Number(order.subtotal), deliveryFee: Number(order.deliveryFee), total: Number(order.total),
                 discountAmount: Number(order.discountAmount || 0), discountSnapshot: order.discountSnapshot,
-                fingerprint: discountFingerprint(cart, readFulfilmentMethod()) })
+                fingerprint: discountFingerprint(cart, readFulfilmentMethod(), savedEmail) })
         }
         refreshCode()
         window.addEventListener(DISCOUNT_EVENT, refreshCode)
@@ -261,13 +277,15 @@ export default function CheckoutOrderSummary(props: Props) {
         discountRequest.current?.abort()
         const controller = new AbortController()
         discountRequest.current = controller
-        const requestedFingerprint = discountFingerprint(cart, method)
+        const email = checkoutEmail.current
+        const requestedFingerprint = discountFingerprint(cart, method, email)
         const normalized = candidate.trim().toUpperCase()
         setCheckingCode(true); setDiscountError("")
         try {
             if (!normalized || !cart.length || cart.some(item => !summarySku(item))) throw new Error("Please check your code and cart.")
+            if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter your email in Your details before applying a discount.")
             const response = await fetch(`${apiBaseUrl.replace(/\/$/, "")}/api/checkout/discount`, { method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ code: normalized, fulfilmentMethod: method, items: cart.map(item => ({ sku: summarySku(item), quantity: item.quantity })) }),
+                body: JSON.stringify({ code: normalized, email, fulfilmentMethod: method, items: cart.map(item => ({ sku: summarySku(item), quantity: item.quantity })) }),
                 signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) })
             const result = await response.json().catch(() => null)
             if (!response.ok || !result?.quote) throw new Error(`${result?.error || "The code could not be checked. Try again."}${result?.errorRef ? ` Reference: ${result.errorRef}` : ""}`)
@@ -282,13 +300,15 @@ export default function CheckoutOrderSummary(props: Props) {
     }
     useEffect(() => {
         if (isStatic || !discountsEnabled || !appliedCode || !items.length) return
+        if (paymentAction.discountLocked || paymentAction.recovering || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(checkoutEmail.current)) return
         if (discountQuote?.fingerprint === fingerprint && discountQuote.discountSnapshot?.code === appliedCode) return
         // The return handler restores the saved payment amount before a retry.
         // Do not reject a frozen discount simply because today's code is off.
         if (new URLSearchParams(window.location.search).has("payment") && !recoveredOrder.current) return
-        void checkDiscount(appliedCode, items, fulfilmentMethod)
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- Cart/code changes are the quote invalidation boundary.
-    }, [fingerprint, appliedCode, discountsEnabled, isStatic, apiBaseUrl])
+        const timer = window.setTimeout(() => { void checkDiscount(appliedCode, items, fulfilmentMethod) }, 350)
+        return () => window.clearTimeout(timer)
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- Fingerprint contains cart, method and checkout email; rechecks are debounced.
+    }, [fingerprint, appliedCode, discountsEnabled, isStatic, apiBaseUrl, paymentAction.discountLocked, paymentAction.recovering])
 
     useEffect(() => {
         if (isStatic || typeof window === "undefined") return
@@ -341,6 +361,8 @@ export default function CheckoutOrderSummary(props: Props) {
     const validatedQuote = discountQuote?.fingerprint === fingerprint && discountQuote.discountSnapshot?.code === appliedCode ? discountQuote : null
     const discountAmount = validatedQuote?.discountAmount || 0
     const total = validatedQuote?.total ?? subtotal + deliveryFee
+    const discountLocked = Boolean(paymentAction.discountLocked || paymentAction.recovering)
+    const discountNeedsCheck = Boolean(appliedCode && !validatedQuote && !discountLocked)
     const finalReview = compact && paymentAction.atPayment
     const compactSummary = compact && !finalReview
     const showPayment = isStatic || paymentAction.atPayment
@@ -422,10 +444,10 @@ export default function CheckoutOrderSummary(props: Props) {
             )}
 
             {discountsEnabled && (!compact || finalReview) ? <div className="mm-checkout-discount" role="group" aria-label="Discount code">
-                <label htmlFor={discountInputId}>Discount code</label><div className="mm-checkout-discount-controls"><input id={discountInputId} value={code} maxLength={40} autoComplete="off" autoCapitalize="characters" spellCheck={false} disabled={checkingCode || isStatic || !items.length}
-                    onChange={event => setCode(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); if (!checkingCode && !isStatic && items.length) void checkDiscount(code, items, fulfilmentMethod) } }} /><button type="button" onClick={() => void checkDiscount(code, items, fulfilmentMethod)} disabled={checkingCode || isStatic || !code.trim() || !items.length}>{checkingCode ? "Checking…" : "Apply"}</button></div>
+                <label htmlFor={discountInputId}>Discount code</label><div className="mm-checkout-discount-controls"><input id={discountInputId} value={code} maxLength={40} autoComplete="off" autoCapitalize="characters" spellCheck={false} disabled={checkingCode || discountLocked || isStatic || !items.length}
+                    onChange={event => setCode(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); if (!checkingCode && !discountLocked && !isStatic && items.length) void checkDiscount(code, items, fulfilmentMethod) } }} /><button type="button" onClick={() => void checkDiscount(code, items, fulfilmentMethod)} disabled={checkingCode || discountLocked || isStatic || !code.trim() || !items.length}>{checkingCode ? "Checking…" : "Apply"}</button></div>
                 {discountError ? <p role="alert" style={{ color: "#8B352B" }}>{discountError}</p> : null}
-                {appliedCode ? <p role="status">{validatedQuote ? `${appliedCode} applied.` : "Checking your discount…"} <button type="button" disabled={checkingCode} onClick={() => { discountRequest.current?.abort(); setDiscountQuote(null); setAppliedCode(""); setCode(""); setDiscountError(""); storeDiscountCode("") }}>Remove</button></p> : null}
+                {appliedCode ? <p role="status">{validatedQuote ? `${appliedCode} applied.` : paymentAction.checkoutEmail ? "Checking your discount…" : "Enter your email in Your details to check this code."} <button type="button" disabled={checkingCode || discountLocked} onClick={() => { discountRequest.current?.abort(); setDiscountQuote(null); setAppliedCode(""); setCode(""); setDiscountError(""); storeDiscountCode("") }}>Remove</button></p> : null}
             </div> : null}
             <div style={{ display: "flex", flexDirection: "column", gap: compactSummary ? 6 : 14, marginTop: compactSummary ? 10 : 24, fontSize: compactSummary ? 12 : 15 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 20 }}>
@@ -455,10 +477,10 @@ export default function CheckoutOrderSummary(props: Props) {
                 {finalReview && paymentAction.message ? <p className="mm-checkout-review-message" role="status" aria-live="polite" data-tone={paymentAction.tone}>{paymentAction.message}</p> : null}
                 <button ref={paymentButton} className="mm-checkout-pay" type="button" data-preview={isStatic ? "true" : undefined}
                     style={{ background: accentColor, color: buttonTextColor }}
-                    disabled={isStatic || paymentAction.disabled || !paymentAction.connected || checkingCode}
+                    disabled={isStatic || paymentAction.disabled || !paymentAction.connected || checkingCode || discountNeedsCheck}
                     aria-label={paymentAction.label === "Pay securely" ? "Pay securely with PayFast" : paymentAction.label}
                     aria-busy={paymentAction.label === "Opening PayFast…" || paymentAction.label === "Checking payment…" || checkingCode}
-                    onClick={() => { if (!isStatic && !paymentAction.disabled && paymentAction.connected && !checkingCode) window.dispatchEvent(new CustomEvent(PAYMENT_ACTION_EVENT)) }}>
+                    onClick={() => { if (!isStatic && !paymentAction.disabled && paymentAction.connected && !checkingCode && !discountNeedsCheck) window.dispatchEvent(new CustomEvent(PAYMENT_ACTION_EVENT)) }}>
                     {isStatic ? "Pay securely" : paymentAction.label}
                 </button>
                 <p className="mm-checkout-security-note"><LockIcon /> Secure checkout with PayFast</p>

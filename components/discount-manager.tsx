@@ -4,13 +4,13 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { adminRequest } from "@/lib/admin-client";
 
 type DiscountRecord = { id: string; revision: number; code: string; type: "percentage" | "amount"; value: number; active: boolean;
-  productIds: string[]; minimumSpend: number; startsAt: string | null; endsAt: string | null };
+  productIds: string[]; minimumSpend: number; startsAt: string | null; endsAt: string | null; firstPurchaseOnly?:boolean; newsletterOnly?:boolean; oncePerCustomer?:true };
 type DiscountProduct = { id: string; name: string };
 type DiscountDraft = Omit<DiscountRecord, "id" | "revision" | "value" | "minimumSpend"> & { id?: string; expectedRevision: number; value: string; minimumSpend: string };
 type DiscountManagerProps = { demo?: boolean; apiBaseUrl?: string; enabled?: boolean; products?: DiscountProduct[]; onReviewChange?: (records: DiscountRecord[]) => void };
 const discountMoney = new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR", minimumFractionDigits: 2 });
 function blankDiscount(): DiscountDraft { return { expectedRevision: 0, code: "", type: "percentage", value: "", active: false,
-  productIds: [], minimumSpend: "", startsAt: null, endsAt: null }; }
+  productIds: [], minimumSpend: "", startsAt: null, endsAt: null, firstPurchaseOnly:false, newsletterOnly:false, oncePerCustomer:true }; }
 function localDiscountDate(value: string | null) {
   if (!value) return "";
   const date = new Date(value);
@@ -105,7 +105,8 @@ export default function DiscountManager({ demo = false, apiBaseUrl = "", enabled
   return <section className="mm-discounts" aria-label="Discount management" aria-busy={busy || loading}>
     <style dangerouslySetInnerHTML={{ __html: discountStyles }} />
     <header className="mm-discounts__header"><div><p className="mm-discounts__eyebrow">MOVING MODESTY · DISCOUNTS</p><h1>{draft ? draft.id ? "Edit discount" : "Create discount" : "Discounts"}</h1>
-      <p>{draft ? "One shared code that customers enter at checkout." : "Create and control your specials without changing product prices."}</p></div>
+      <p>{draft ? "One shared code that customers enter at checkout." : "Create and control your specials without changing product prices."}</p>
+      <p className="mm-discounts__helper">Every discount can be used once per customer, checked using their checkout email.</p></div>
       {!draft ? <button ref={createButton} type="button" className="mm-discounts__primary" disabled={busy || loading || !ready || !enabled} onClick={() => editDiscount()}>Create discount</button> : null}
     </header>
     {demo ? <p className="mm-discounts__review">Unpublished review · Changes stay in this browser tab. No live codes, orders or payments are created.</p> : null}
@@ -121,13 +122,19 @@ export default function DiscountManager({ demo = false, apiBaseUrl = "", enabled
       {scope === "selected" ? <fieldset className="mm-discounts__products"><legend>Select products</legend>{products.map(product => <label key={product.id}><input type="checkbox" checked={draft.productIds.includes(product.id)} disabled={busy} onChange={event => update("productIds", event.target.checked ? [...draft.productIds, product.id] : draft.productIds.filter(id => id !== product.id))} />{product.name}</label>)}</fieldset> : null}
       <div className="mm-discounts__active"><div><strong>Discount active</strong><p>{draft.active ? "Customers can use it while its dates are valid." : "Off. Customers cannot use this code yet."}</p></div>
         <button className="mm-discounts__switch" type="button" role="switch" aria-label="Discount active" aria-checked={draft.active} disabled={busy} onClick={() => update("active", !draft.active)}><span aria-hidden="true" />{draft.active ? "ON" : "OFF"}</button></div>
-      <details className="mm-discounts__options"><summary>More options</summary><div className="mm-discounts__fields"><label>Start date and time<input type="datetime-local" value={localDiscountDate(draft.startsAt)} disabled={busy} onChange={event => update("startsAt", event.target.value ? new Date(event.target.value).toISOString() : null)} /></label>
+      <details className="mm-discounts__options"><summary>More options</summary>
+        <fieldset className="mm-discounts__products"><legend>Who can use this code?</legend>
+          <label><input type="checkbox" checked={Boolean(draft.firstPurchaseOnly)} disabled={busy} onChange={event=>update("firstPurchaseOnly",event.target.checked)}/>First purchase only</label>
+          <label><input type="checkbox" checked={Boolean(draft.newsletterOnly)} disabled={busy} onChange={event=>update("newsletterOnly",event.target.checked)}/>Confirmed newsletter subscribers only</label>
+          {draft.newsletterOnly ? <p>Use this same code in your existing Mailchimp welcome email. Saving here does not edit or send that email.</p> : null}
+        </fieldset><div className="mm-discounts__fields"><label>Start date and time<input type="datetime-local" value={localDiscountDate(draft.startsAt)} disabled={busy} onChange={event => update("startsAt", event.target.value ? new Date(event.target.value).toISOString() : null)} /></label>
         <label>End date and time<input type="datetime-local" value={localDiscountDate(draft.endsAt)} disabled={busy} onChange={event => update("endsAt", event.target.value ? new Date(event.target.value).toISOString() : null)} /></label></div><p>Times use this device’s local time zone. Leave dates blank to control it manually.</p>
         <label>Minimum product spend (R)<input type="number" min="0" max="100000" step="0.01" inputMode="decimal" value={draft.minimumSpend} disabled={busy} onChange={event => update("minimumSpend", event.target.value)} /></label></details>
       <p className="mm-discounts__helper">One code per order. Discounts apply to products, not the delivery fee. Free delivery still qualifies at R1,200 before discounts. Already-started payments and paid orders keep their saved discount.</p>
       <footer><button type="submit" className="mm-discounts__primary" disabled={busy}>{busy ? "Saving…" : "Save discount"}</button><button type="button" className="mm-discounts__secondary" disabled={busy} onClick={closeEditor}>Cancel</button></footer>
     </form> : loading ? <p role="status">Loading discounts…</p> : ready && !records.length ? <div className="mm-discounts__empty"><h2>No discounts yet</h2><p>When you’re ready to run a special, choose Create discount.</p><span>No codes or specials are active.</span></div>
       : <div className="mm-discounts__list">{records.map(record => <article key={record.id} className="mm-discounts__row"><div><h2>{record.code}</h2><p>{record.type === "percentage" ? `${record.value}% off` : `${discountMoney.format(record.value)} off`} · {record.productIds.length ? "Selected products" : "All products"}</p>
+        <p className="mm-discounts__helper">Once per customer{record.firstPurchaseOnly ? " · First purchase only" : ""}{record.newsletterOnly ? " · Newsletter subscribers" : ""}</p>
         {discountStatus(record) === "Scheduled" || discountStatus(record) === "Expired" ? <span>{discountStatus(record)}{record.endsAt ? ` · Ends ${new Date(record.endsAt).toLocaleString("en-ZA")}` : ""}</span> : null}</div><div className="mm-discounts__actions">
         <button type="button" className="mm-discounts__secondary" disabled={busy} onClick={() => editDiscount(record)}>Edit<span className="mm-discounts__sr"> {record.code}</span></button>
         <button type="button" className="mm-discounts__switch" role="switch" aria-label={`${record.code} active`} aria-checked={record.active} disabled={busy} onClick={() => void persistDiscount({ ...record, expectedRevision: record.revision, value: String(record.value), minimumSpend: String(record.minimumSpend), active: !record.active })}><span aria-hidden="true" />{record.active ? "ON" : "OFF"}</button>

@@ -120,6 +120,7 @@
       "when": 1792240200000,
       "tag": "0016_bobgo_direct_delivery",
       "breakpoints": true
-    }
+    },
+    { "idx": 17, "version": "7", "when": 1793008800000, "tag": "0017_discount_customer_claims", "breakpoints": true }
   ]
 }

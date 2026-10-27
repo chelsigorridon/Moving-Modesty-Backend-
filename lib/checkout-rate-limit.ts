@@ -6,7 +6,7 @@ import { diagnosticRateLimits } from "./db/schema";
 const WINDOW_MS = 15 * 60 * 1000;
 
 /** Durable, atomic limits shared by instances; no IP addresses stored in plaintext. */
-export async function consumeCheckoutAttempt(request: Request, operation: "save" | "recover" | "payment") {
+export async function consumeCheckoutAttempt(request: Request, operation: "save" | "recover" | "payment" | "discount") {
   const secret = process.env.AUTH_SECRET;
   if (!secret) throw new Error("Checkout request protection is not configured.");
   // Only the platform-overwritten header is trusted in production.

@@ -44,7 +44,8 @@ test("discounts persist, validate server-owned prices and keep submitted PayFast
   try {
     const journal = JSON.parse(readFileSync(resolve(root, "drizzle/meta/_journal.json"), "utf8"));
     for (const migration of journal.entries) for (const sql of readFileSync(resolve(root, `drizzle/${migration.tag}.sql`), "utf8").split("--> statement-breakpoint")) if (sql.trim()) await postgres.exec(sql);
-    const { saveDiscount, listDiscounts, checkoutPricing } = load("lib/discounts.ts");
+    const { saveDiscount, listDiscounts, checkoutPricing: rawPricing } = load("lib/discounts.ts");
+    const checkoutPricing = (code: string, lines: any[], method: string, database: any) => rawPricing(code, lines, method, database, undefined, false, false, { email: "quote@example.test" });
     const { discountSaveSchema } = load("lib/discount-input.ts");
     const { checkoutOrderSchema } = load("lib/checkout-input.ts");
     const { upsertCheckoutOrder } = load("lib/checkout-order.ts");
@@ -91,7 +92,8 @@ test("discounts persist, validate server-owned prices and keep submitted PayFast
     await assert.rejects(createPayFastCheckout({ orderNumber: collection.orderNumber, checkoutToken: (await postgres.query<any>("select checkout_token from orders where order_number=$1", [collection.orderNumber])).rows[0].checkout_token }, "https://test.invalid/checkout"), /not currently available/);
     saved = await saveDiscount({ ...saved, active: true, expectedRevision: saved.revision }, admin.email, database);
     await assert.rejects(upsertCheckoutOrder({ ...discounted, discountCode: "NEW15" }, database), /new checkout/);
-    const newCheckout = await upsertCheckoutOrder({ ...discounted, checkoutToken: randomUUID(), discountCode: "NEW15" }, database);
+    await assert.rejects(upsertCheckoutOrder({ ...discounted, checkoutToken: randomUUID(), discountCode: "NEW15" }, database), /another payment/);
+    const newCheckout = await upsertCheckoutOrder({ ...discounted, checkoutToken: randomUUID(), discountCode: "NEW15", customer: { ...customer, email: "other@example.test" } }, database);
     assert.equal(newCheckout.total, 456);
     const { POST: restore } = load("app/api/checkout/session/route.ts");
     const restored = await restore(new Request("https://test.invalid/api/checkout/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) }));
@@ -124,7 +126,7 @@ test("discounts persist, validate server-owned prices and keep submitted PayFast
     await saveDiscount(create({ code: "EXPIRED", active: true, endsAt: "2000-01-01T00:00:00Z" }), admin.email, database);
     await assert.rejects(checkoutPricing("EXPIRED", [{ lineTotal: 420 }], "collection", database), /not currently available/);
     const publicApi = load("app/api/checkout/discount/route.ts");
-    const quoteRequest = (code: string, items = [{ sku: "AMINA-LAV-OS", quantity: 1 }], origin?: string) => new Request("https://test.invalid/api/checkout/discount", { method: "POST", headers: { "Content-Type": "application/json", ...(origin ? { origin } : {}) }, body: JSON.stringify({ code, items, fulfilmentMethod: "delivery", total: 1 }) });
+    const quoteRequest = (code: string, items = [{ sku: "AMINA-LAV-OS", quantity: 1 }], origin?: string) => new Request("https://test.invalid/api/checkout/discount", { method: "POST", headers: { "Content-Type": "application/json", ...(origin ? { origin } : {}) }, body: JSON.stringify({ code, email: "public-quote@example.test", items, fulfilmentMethod: "delivery", total: 1 }) });
     const before = (await postgres.query("select id from orders")).rows.length;
     const quoteResponse = await publicApi.POST(quoteRequest("new15"));
     assert.equal(quoteResponse.status, 200); assert.equal((await quoteResponse.json()).quote.total, 456);

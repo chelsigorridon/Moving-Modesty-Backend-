@@ -3,6 +3,7 @@ import { requireDatabase } from "@/lib/db";
 import { orders, payments } from "@/lib/db/schema";
 import { requirePayFastConfiguration } from "@/lib/integrations/payfast/configuration";
 import { isPaymentFinal } from "@/lib/checkout-safety";
+import { releaseOrderDiscount } from "@/lib/discount-customer";
 import { reportFailure, resolveFailures } from "@/lib/monitoring";
 
 export const runtime = "nodejs";
@@ -60,6 +61,7 @@ export async function GET(request: Request) {
         .update(orders)
         .set({ paymentStatus: "failed", updatedAt: now })
         .where(eq(orders.id, order.id));
+      await releaseOrderDiscount(transaction,order.id);
   } else if (state === "processing" && order.paymentStatus === "pending") {
     await transaction
       .update(payments)

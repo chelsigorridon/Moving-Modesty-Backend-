@@ -3,7 +3,6 @@ import { addPropertyControls, ControlType } from "framer"
 
 interface MailchimpSignupProps {
     buttonLabel: string
-    successLabel: string
     privacyUrl: string
     style?: React.CSSProperties
 }
@@ -11,39 +10,9 @@ interface MailchimpSignupProps {
 const MAILCHIMP_ACTION =
     "https://gmail.us4.list-manage.com/subscribe/post?u=d4b7fe9994d26a5a202b69a38&id=fa50c9edf6&f_id=00da7beaf0"
 
-// Mailchimp's official embed script uses this JSONP response endpoint too.
-// No private API key is exposed, and elapsed time is never treated as success.
-export function submitMailchimpSignup(fields: FormData, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
-        if (signal.aborted) { reject(new Error("Signup cancelled.")); return }
-        const callback = `mmMailchimp_${window.crypto.randomUUID().replaceAll("-", "")}`
-        const callbacks = window as unknown as Record<string, unknown>
-        const script = document.createElement("script")
-        const url = new URL(MAILCHIMP_ACTION.replace("/post?", "/post-json?"))
-        for (const name of ["FNAME", "EMAIL", "tags", "b_d4b7fe9994d26a5a202b69a38_fa50c9edf6"]) {
-            url.searchParams.set(name, String(fields.get(name) || ""))
-        }
-        url.searchParams.set("c", callback)
-        const cleanup = () => { window.clearTimeout(timer); script.remove(); delete callbacks[callback]; signal.removeEventListener("abort", abort) }
-        const fail = () => { cleanup(); reject(new Error("We couldn't confirm your signup. Please try again.")) }
-        const abort = () => { cleanup(); reject(new Error("Signup cancelled.")) }
-        const timer = window.setTimeout(fail, 15_000)
-        callbacks[callback] = (result: { result?: string; msg?: string }) => {
-            cleanup()
-            if (result?.result === "success") resolve()
-            else {
-                // Never insert the provider's HTML into the page.
-                const text = String(result?.msg || "").replace(/<[^>]*>/g, " ")
-                reject(new Error(/already subscribed/i.test(text) ? "This email is already subscribed." : "Signup wasn't accepted. Check your email or try again."))
-            }
-        }
-        script.onerror = fail
-        script.src = url.toString()
-        script.async = true
-        signal.addEventListener("abort", abort, { once: true })
-        document.head.appendChild(script)
-    })
-}
+// Submit directly to Mailchimp so its verification, validation and double-opt-in
+// screens can run normally. JSONP cannot display an interactive CAPTCHA.
+// Keep personal details in the POST body, not in a script URL or local storage.
 
 const inputStyle: React.CSSProperties = {
     width: "100%",
@@ -76,55 +45,29 @@ const labelStyle: React.CSSProperties = {
  * @framerIntrinsicWidth 460
  * @framerIntrinsicHeight 311
  * @framerSupportedLayoutWidth any-prefer-fixed
- * @framerSupportedLayoutHeight fixed
+ * @framerSupportedLayoutHeight auto
  */
 export default function MailchimpSignup(props: MailchimpSignupProps) {
     const {
         buttonLabel = "JOIN THE COMMUNITY",
-        successLabel = "CHECK YOUR EMAIL TO CONFIRM",
         privacyUrl = "/privacy-policy",
         style,
     } = props
-    const [status, setStatus] = React.useState<"idle" | "pending" | "success" | "error">(
-        "idle"
-    )
-    const formRef = React.useRef<HTMLFormElement>(null)
-    const [message, setMessage] = React.useState("")
-    const pending = React.useRef<AbortController | null>(null)
-    React.useEffect(() => () => pending.current?.abort(), [])
-
-    async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-        event.preventDefault()
-        if (pending.current || status === "success") return
-        const fields = new FormData(event.currentTarget)
-        const controller = new AbortController()
-        pending.current = controller
-        setStatus("pending")
-        setMessage("")
-        try {
-            await submitMailchimpSignup(fields, controller.signal)
-            if (controller.signal.aborted) return
-            setStatus("success")
-            setMessage("Check your inbox and spam folder for confirmation.")
-            formRef.current?.reset()
-        } catch (error) {
-            if (controller.signal.aborted) return
-            setStatus("error")
-            setMessage(error instanceof Error ? error.message : "We couldn't confirm your signup. Please try again.")
-        } finally { pending.current = null }
-    }
+    const instructionsId = React.useId()
 
     return (
         <form
-            ref={formRef}
+            aria-label="Join the Movement"
+            aria-describedby={instructionsId}
             action={MAILCHIMP_ACTION}
             method="post"
-            onSubmit={handleSubmit}
+            target="_blank"
+            rel="noopener noreferrer"
             style={{
                 ...style,
                 position: "relative",
                 width: "100%",
-                height: "100%",
+                height: "auto",
                 boxSizing: "border-box",
                 display: "flex",
                 flexDirection: "column",
@@ -180,11 +123,13 @@ export default function MailchimpSignup(props: MailchimpSignupProps) {
                     type="text"
                     name="b_d4b7fe9994d26a5a202b69a38_fa50c9edf6"
                     tabIndex={-1}
+                    autoComplete="off"
                     defaultValue=""
                 />
             </div>
 
             <div
+                id={instructionsId}
                 style={{
                     color: "rgba(234, 230, 227, 0.72)",
                     fontFamily: "Jost, sans-serif",
@@ -193,10 +138,10 @@ export default function MailchimpSignup(props: MailchimpSignupProps) {
                     lineHeight: 1.4,
                     textAlign: "center",
                 }}
-                role="status"
-                aria-live="polite"
             >
-                {message ? message : <>
+                <span style={{ display: "block", marginBottom: 8, color: "#EAE6E3" }}>
+                    Complete verification in the Mailchimp tab that opens, then confirm your email.
+                </span>
                 By joining, you agree to emails. Unsubscribe anytime. {" "}
                 <a
                     href={privacyUrl}
@@ -205,12 +150,11 @@ export default function MailchimpSignup(props: MailchimpSignupProps) {
                     Privacy Policy
                 </a>
                 .
-                </>}
             </div>
 
             <button
                 type="submit"
-                disabled={status === "pending" || status === "success"}
+                aria-describedby={instructionsId}
                 style={{
                     width: "100%",
                     minHeight: 42,
@@ -218,25 +162,16 @@ export default function MailchimpSignup(props: MailchimpSignupProps) {
                     borderRadius: 0,
                     background: "#536047",
                     color: "#EAE6E3",
-                    cursor: status === "pending" || status === "success" ? "default" : "pointer",
+                    cursor: "pointer",
                     fontFamily: "Montserrat, sans-serif",
                     fontSize: 12,
                     fontWeight: 600,
                     letterSpacing: "0.02em",
-                    opacity: status === "pending" ? 0.72 : 1,
                     transition: "background-color 180ms ease, opacity 180ms ease",
                 }}
             >
-                {status === "pending"
-                    ? "JOINING..."
-                    : status === "success"
-                      ? successLabel
-                      : status === "error" ? "TRY AGAIN" : buttonLabel}
+                {buttonLabel}
             </button>
-
-            <span aria-live="polite" style={{ position: "absolute", left: -5000 }}>
-                {status === "success" ? successLabel : ""}
-            </span>
         </form>
     )
 }
@@ -246,11 +181,6 @@ addPropertyControls(MailchimpSignup, {
         type: ControlType.String,
         title: "Button",
         defaultValue: "JOIN THE COMMUNITY",
-    },
-    successLabel: {
-        type: ControlType.String,
-        title: "Success",
-        defaultValue: "CHECK YOUR EMAIL TO CONFIRM",
     },
     privacyUrl: {
         type: ControlType.Link,

@@ -10,6 +10,10 @@ export const discountSaveSchema = z.object({
   type: z.enum(["percentage", "amount"]),
   value: z.number().finite().positive("Enter a discount greater than zero.").max(100000),
   active: z.boolean().default(false),
+  firstPurchaseOnly: z.boolean().default(false),
+  newsletterOnly: z.boolean().default(false),
+  // Mandatory for every code, including old records. Never expose an opt-out.
+  oncePerCustomer: z.literal(true).default(true),
   productIds: z.array(z.string().uuid()).max(100).default([]),
   minimumSpend: z.number().finite().min(0).max(100000).default(0),
   startsAt: date,
@@ -22,7 +26,8 @@ export const discountSaveSchema = z.object({
   if (!value.id && value.expectedRevision !== 0) context.addIssue({ code: "custom", path: ["expectedRevision"], message: "Reload Discounts before saving." });
 });
 export type DiscountSaveInput = z.infer<typeof discountSaveSchema>;
-export type DiscountSnapshot = { id: string; revision: number; code: string; type: "percentage" | "amount"; value: number; amount: number };
+export type DiscountSnapshot = { id: string; revision: number; code: string; type: "percentage" | "amount"; value: number; amount: number;
+  firstPurchaseOnly?: boolean; newsletterOnly?: boolean; oncePerCustomer?: true };
 export class DiscountValidationError extends Error {}
 export class DiscountConflictError extends Error {}
 
