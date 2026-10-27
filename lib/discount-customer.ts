@@ -22,6 +22,16 @@ async function readOrder(database: Database, orderId: string): Promise<ClaimOrde
 async function lockEmail(database: Database, email: string) {
   await database.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"discount-customer:" + email},0))`);
 }
+// The owner confirmed this closed historical set in scripts/archive-test-orders.mjs.
+// Archive status alone (or a generic "test" note) must never exempt a real sale.
+// Read-only classification: retain the original order/payment/audit records.
+const confirmedArchivedTest = sql`(o.archived_at is not null
+  and coalesce(o.archive_reason,'')=${"Owner confirmed all six existing orders were tests on 2026-10-06."}
+  and o.created_at<${"2026-10-06T00:00:00Z"}::timestamptz
+  and o.order_number in (${sql.join([
+    "MM-20261005-D69A34", "MM-20261002-F6586B", "MM-20260929-E2EF8B",
+    "MM-20260929-19E27B", "MM-20260929-133717", "MM-20260929-47BC44",
+  ].map(reference => sql`${reference}`), sql`, `)}))`;
 export async function assertCustomerDiscountEligible(database: Database, input: {email: string; snapshot: DiscountSnapshot; orderId?: string}) {
   const email = normalizeDiscountEmail(input.email), snapshot = input.snapshot;
   const excluded = input.orderId || "00000000-0000-0000-0000-000000000000";
@@ -40,7 +50,7 @@ export async function assertCustomerDiscountEligible(database: Database, input: 
   if (snapshot.firstPurchaseOnly) {
     const past = await database.execute(sql`select o.id from orders o join customers c on c.id=o.customer_id
       where lower(btrim(coalesce(o.customer_snapshot->>'email',c.email)))=${email} and o.id<>${excluded}
-      and o.payment_status in ('paid','refunded') limit 1`);
+      and o.payment_status in ('paid','refunded') and not ${confirmedArchivedTest} limit 1`);
     if (past.rows.length) throw new DiscountValidationError("This discount is for your first purchase only.");
     const first = await database.execute(sql`select id from discount_customer_claims where email_key=${email}
       and first_purchase_only and (state='consumed' or (state='reserved' and expires_at>now())) and order_id<>${excluded} limit 1`);
