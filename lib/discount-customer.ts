@@ -74,12 +74,10 @@ export async function reserveOrderDiscount(database: Database, orderId: string) 
   if (competingFirst.rows.length) throw new DiscountValidationError("Finish or cancel your existing first-purchase payment before starting another.");
   if (!order.snapshot) return;
   await assertCustomerDiscountEligible(database, {email:order.email,snapshot:order.snapshot,orderId});
-  if (order.snapshot.firstPurchaseOnly) {
-    const pending = await database.execute(sql`select p.id from payments p join orders o on o.id=p.order_id join customers c on c.id=o.customer_id
-      where lower(btrim(coalesce(o.customer_snapshot->>'email',c.email)))=${order.email}
-      and o.id<>${orderId} and p.status='pending' and p.updated_at>now()-interval '30 minutes' limit 1`);
-    if (pending.rows.length) throw new DiscountValidationError("Finish or cancel your existing payment before using a first-purchase discount.");
-  }
+  // A non-discounted PayFast attempt must never consume or block a welcome
+  // offer. The active first-purchase claim above is the concurrency guard for
+  // discounted payments; only a verified paid/refunded order counts as a past
+  // purchase in assertCustomerDiscountEligible.
   const inserted = await database.execute(sql`insert into discount_customer_claims(discount_id,email_key,code,order_id,state,first_purchase_only)
     values(${order.snapshot.id},${order.email},${order.snapshot.code.trim().toUpperCase()},${orderId},'reserved',${Boolean(order.snapshot.firstPurchaseOnly)})
     on conflict do nothing returning id`);

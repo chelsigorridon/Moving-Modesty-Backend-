@@ -80,6 +80,19 @@ test("discounts persist, validate server-owned prices and keep submitted PayFast
     assert.equal(thresholdOrder.subtotal, 1260); assert.equal(thresholdOrder.deliveryFee, 0); assert.equal(thresholdOrder.total, 1260);
     const thresholdPayment = await createPayFastCheckout({ orderNumber: thresholdOrder.orderNumber, checkoutToken: thresholdOrderInput.checkoutToken }, "https://test.invalid/checkout");
     assert.equal(thresholdPayment.fields.amount, "1260.00", "Neon order pricing and signed PayFast amount use the new threshold");
+    // A customer may leave a full-price PayFast page and then apply the welcome
+    // offer. That unfinished payment must not count as a purchase or block the
+    // first-purchase code; a separate claim protects concurrent discounted use.
+    const welcomeCustomer = { ...customer, email: "welcome-after-abandon@example.test" };
+    const abandonedFullPriceInput = checkoutOrderSchema.parse({ ...input, checkoutToken: randomUUID(), customer: welcomeCustomer });
+    const abandonedFullPrice = await upsertCheckoutOrder(abandonedFullPriceInput, database);
+    await createPayFastCheckout({ orderNumber: abandonedFullPrice.orderNumber, checkoutToken: abandonedFullPriceInput.checkoutToken }, "https://test.invalid/checkout");
+    await saveDiscount(create({ code: "WELCOME10", active: true, firstPurchaseOnly: true }), admin.email, database);
+    const welcomeInput = checkoutOrderSchema.parse({ ...input, checkoutToken: randomUUID(), customer: welcomeCustomer, discountCode: "WELCOME10" });
+    const welcomeOrder = await upsertCheckoutOrder(welcomeInput, database);
+    assert.equal(welcomeOrder.total, 477);
+    const welcomePayment = await createPayFastCheckout({ orderNumber: welcomeOrder.orderNumber, checkoutToken: welcomeInput.checkoutToken }, "https://test.invalid/checkout");
+    assert.equal(welcomePayment.fields.amount, "477.00", "an unfinished full-price payment never blocks WELCOME10");
     const request = { orderNumber: order.orderNumber, checkoutToken: discounted.checkoutToken };
     const first = await createPayFastCheckout(request, "https://test.invalid/api/payments/payfast/checkout");
     assert.equal(first.fields.amount, "477.00");
