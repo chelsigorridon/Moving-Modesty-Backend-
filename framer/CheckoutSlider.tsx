@@ -13,6 +13,7 @@ const FULFILMENT_EVENT = "moving-modesty-fulfilment-updated"
 const CHECKOUT_TOKEN_KEY = "moving-modesty-checkout-token-v1"
 const CHECKOUT_DRAFT_KEY = "moving-modesty-checkout-draft-v1"
 const DISCOUNT_CODE_KEY = "moving-modesty-discount-code-v1"
+const DISCOUNT_QUOTE_KEY = "moving-modesty-discount-quote-v1"
 const DISCOUNT_EVENT = "moving-modesty-discount-updated"
 const PAYMENT_ACTION_EVENT = "moving-modesty-checkout-pay"
 const PAYMENT_STATE_EVENT = "moving-modesty-checkout-payment-state"
@@ -21,6 +22,36 @@ const PAYMENT_EDIT_EVENT = "moving-modesty-checkout-edit-details"
 function readDiscountCode() {
     try { return window.sessionStorage.getItem(DISCOUNT_CODE_KEY)?.trim().toUpperCase() || "" }
     catch { return "" }
+}
+type AppliedDiscountQuote = {
+    version: 1
+    code: string
+    subtotal: number
+    deliveryFee: number
+    total: number
+    discountAmount: number
+    fingerprint: string
+}
+function readAppliedDiscountQuote(): AppliedDiscountQuote | null {
+    try {
+        const parsed = JSON.parse(window.sessionStorage.getItem(DISCOUNT_QUOTE_KEY) || "null")
+        if (!parsed || parsed.version !== 1 || typeof parsed.code !== "string" || !parsed.code.trim()
+            || ![parsed.subtotal, parsed.deliveryFee, parsed.total, parsed.discountAmount].every(Number.isFinite)
+            || typeof parsed.fingerprint !== "string") return null
+        return { version: 1, code: parsed.code.trim().toUpperCase(), subtotal: Number(parsed.subtotal),
+            deliveryFee: Number(parsed.deliveryFee), total: Number(parsed.total), discountAmount: Number(parsed.discountAmount), fingerprint: parsed.fingerprint }
+    } catch { return null }
+}
+function sameMoney(left: unknown, right: unknown) {
+    return Number.isFinite(Number(left)) && Number.isFinite(Number(right)) && Math.round(Number(left) * 100) === Math.round(Number(right) * 100)
+}
+function savedOrderMatchesDiscount(order: any, expected: AppliedDiscountQuote) {
+    const savedCode = typeof order?.discountSnapshot?.code === "string" ? order.discountSnapshot.code.trim().toUpperCase() : ""
+    return savedCode === expected.code
+        && sameMoney(order?.subtotal, expected.subtotal)
+        && sameMoney(order?.deliveryFee, expected.deliveryFee)
+        && sameMoney(order?.discountAmount, expected.discountAmount)
+        && sameMoney(order?.total, expected.total)
 }
 const ORDER_API_BASE = "https://movingmodesty.vercel.app"
 async function checkoutFetch(url: string, init?: RequestInit) {
@@ -34,7 +65,8 @@ async function checkoutFetch(url: string, init?: RequestInit) {
     }
 }
 function checkoutErrorMessage(data: { error?: string; errorRef?: string } | null, fallback: string) {
-    return `${data?.error || fallback}${data?.errorRef ? ` Reference: ${data.errorRef}` : ""}`
+    const message = data?.error === "Confirm your newsletter signup using this checkout email before using the welcome offer." ? "WELCOME10 is linked to your newsletter signup email. Use that email in Your details, confirm your subscription, then apply the code again." : data?.error || fallback
+    return `${message}${data?.errorRef ? ` Reference: ${data.errorRef}` : ""}`
 }
 const STEP_NAMES = [
     "1. Contact details",
@@ -395,11 +427,30 @@ function setupSlider(root: HTMLElement): Cleanup | null {
     const submit = directChildren.find((child) => !steps.includes(child))
     const cleanups: Cleanup[] = []
     const injectedNodes: HTMLElement[] = []
+    const emailInput = root.querySelector<HTMLInputElement>('[name="checkoutEmail"]')
+    if (emailInput) {
+        const hint = document.createElement("p")
+        hint.id = "mm-welcome-email-help"
+        hint.textContent = "Using your welcome discount? Enter the same email address you used to sign up for our newsletter."
+        const fieldStyle = window.getComputedStyle(emailInput)
+        hint.style.cssText = "margin:0;width:100%;font-weight:400;line-height:1.5;letter-spacing:normal;text-transform:none"
+        hint.style.fontFamily = fieldStyle.fontFamily
+        hint.style.fontSize = fieldStyle.fontSize
+        hint.style.color = fieldStyle.color
+        const previousDescription = emailInput.getAttribute("aria-describedby")
+        emailInput.setAttribute("aria-describedby", [previousDescription, hint.id].filter(Boolean).join(" "))
+        const fieldWrapper = emailInput.closest(".framer-form-input-wrapper") || emailInput
+        fieldWrapper.insertAdjacentElement("afterend", hint)
+        injectedNodes.push(hint)
+        cleanups.push(() => { if (previousDescription === null) emailInput.removeAttribute("aria-describedby"); else emailInput.setAttribute("aria-describedby", previousDescription) })
+    }
+
     let activeIndex = returnState.payment ? 3 : 0
     let animating = false
     let fulfilmentMethod: FulfilmentMethod = "to_be_confirmed"
     let orderReference = returnState.orderNumber
     let requestInFlight = false
+    let confirmedPaymentTotal: number | null = null
     let disposed = false
     let paymentLocked = Boolean(returnState.payment)
     let recoveryInFlight = Boolean(returnState.payment)
@@ -710,6 +761,10 @@ function setupSlider(root: HTMLElement): Cleanup | null {
         })
         try {
             let payload = checkoutPayload(stage)
+            const appliedDiscount = stage === "complete" ? readAppliedDiscountQuote() : null
+            if (stage === "complete" && payload.discountCode && (!appliedDiscount || appliedDiscount.code !== payload.discountCode)) {
+                throw new Error("Your discount needs to be applied again before payment.")
+            }
             let response = await checkoutFetch(`${ORDER_API_BASE}/api/checkout/orders`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -731,7 +786,11 @@ function setupSlider(root: HTMLElement): Cleanup | null {
             if (!response.ok || !data?.order?.orderNumber) {
                 throw new Error(checkoutErrorMessage(data, "Your order could not be saved. Please try again."))
             }
+            if (appliedDiscount && !savedOrderMatchesDiscount(data.order, appliedDiscount)) {
+                throw new Error("We couldn't confirm your discount on the final total. Please apply it again before payment.")
+            }
             orderReference = data.order.orderNumber
+            confirmedPaymentTotal = Number(data.order.total)
             saveDraft()
             window.dispatchEvent(new CustomEvent("moving-modesty-order-updated", { detail: { ...data.order, items: payload.items, customer: payload.customer } }))
             return true
@@ -786,6 +845,9 @@ function setupSlider(root: HTMLElement): Cleanup | null {
             }
             if (disposed) return false
             saveDraft()
+            if (confirmedPaymentTotal === null || !sameMoney(data.payment.fields.amount, confirmedPaymentTotal)) {
+                throw new Error("The payment amount does not match your confirmed total. Please review your order before paying.")
+            }
             submitPayFastForm(data.payment as PayFastPayment)
             return true
         } catch (error) {

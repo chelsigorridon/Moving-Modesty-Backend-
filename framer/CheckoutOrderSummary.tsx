@@ -31,6 +31,7 @@ const CART_KEY = "moving-modesty-cart-v1"
 const FULFILMENT_KEY = "moving-modesty-fulfilment-v2"
 const FULFILMENT_EVENT = "moving-modesty-fulfilment-updated"
 const DISCOUNT_CODE_KEY = "moving-modesty-discount-code-v1"
+const DISCOUNT_QUOTE_KEY = "moving-modesty-discount-quote-v1"
 const DISCOUNT_EVENT = "moving-modesty-discount-updated"
 const PAYMENT_ACTION_EVENT = "moving-modesty-checkout-pay"
 const PAYMENT_STATE_EVENT = "moving-modesty-checkout-payment-state"
@@ -65,8 +66,17 @@ function discountFingerprint(cart: CartItem[], method: FulfilmentMethod, email: 
 function storedDiscountCode() {
     try { return window.sessionStorage.getItem(DISCOUNT_CODE_KEY) || "" } catch { return "" }
 }
-function storeDiscountCode(code: string) {
-    try { if (code) window.sessionStorage.setItem(DISCOUNT_CODE_KEY, code); else window.sessionStorage.removeItem(DISCOUNT_CODE_KEY) } catch { /* The order save remains server validated. */ }
+function storeDiscountCode(code: string, quote?: DiscountQuote) {
+    try {
+        if (code && quote) {
+            window.sessionStorage.setItem(DISCOUNT_CODE_KEY, code)
+            window.sessionStorage.setItem(DISCOUNT_QUOTE_KEY, JSON.stringify({ version: 1, code, subtotal: quote.subtotal,
+                deliveryFee: quote.deliveryFee, total: quote.total, discountAmount: quote.discountAmount, fingerprint: quote.fingerprint }))
+        } else {
+            window.sessionStorage.removeItem(DISCOUNT_CODE_KEY)
+            window.sessionStorage.removeItem(DISCOUNT_QUOTE_KEY)
+        }
+    } catch { /* The order save remains server validated. */ }
     window.dispatchEvent(new CustomEvent(DISCOUNT_EVENT))
 }
 const STANDARD_DELIVERY_FEE = 99
@@ -288,10 +298,14 @@ export default function CheckoutOrderSummary(props: Props) {
                 body: JSON.stringify({ code: normalized, email, fulfilmentMethod: method, items: cart.map(item => ({ sku: summarySku(item), quantity: item.quantity })) }),
                 signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) })
             const result = await response.json().catch(() => null)
-            if (!response.ok || !result?.quote) throw new Error(`${result?.error || "The code could not be checked. Try again."}${result?.errorRef ? ` Reference: ${result.errorRef}` : ""}`)
+            if (!response.ok || !result?.quote) {
+                const message = result?.error === "Confirm your newsletter signup using this checkout email before using the welcome offer." ? "WELCOME10 is linked to your newsletter signup email. Use that email in Your details, confirm your subscription, then apply the code again." : result?.error || "The code could not be checked. Try again."
+                throw new Error(`${message}${result?.errorRef ? ` Reference: ${result.errorRef}` : ""}`)
+            }
             if (controller.signal.aborted || currentFingerprint.current !== requestedFingerprint) return
-            setDiscountQuote({ ...result.quote, fingerprint: requestedFingerprint }); setAppliedCode(normalized); setCode(normalized)
-            storeDiscountCode(normalized)
+            const quote = { ...result.quote, fingerprint: requestedFingerprint }
+            setDiscountQuote(quote); setAppliedCode(normalized); setCode(normalized)
+            storeDiscountCode(normalized, quote)
         } catch (reason) {
             if (controller.signal.aborted || currentFingerprint.current !== requestedFingerprint) return
             setDiscountQuote(null); setAppliedCode(""); storeDiscountCode("")
@@ -359,6 +373,7 @@ export default function CheckoutOrderSummary(props: Props) {
     const qualifiesForFreeDelivery = subtotal >= FREE_DELIVERY_THRESHOLD
     const deliveryFee = !isDelivery || subtotal <= 0 || qualifiesForFreeDelivery ? 0 : STANDARD_DELIVERY_FEE
     const validatedQuote = discountQuote?.fingerprint === fingerprint && discountQuote.discountSnapshot?.code === appliedCode ? discountQuote : null
+    const unappliedCode = Boolean(code.trim() && code.trim().toUpperCase() !== appliedCode)
     const discountAmount = validatedQuote?.discountAmount || 0
     const total = validatedQuote?.total ?? subtotal + deliveryFee
     const discountLocked = Boolean(paymentAction.discountLocked || paymentAction.recovering)
@@ -480,7 +495,7 @@ export default function CheckoutOrderSummary(props: Props) {
                     disabled={isStatic || paymentAction.disabled || !paymentAction.connected || checkingCode || discountNeedsCheck}
                     aria-label={paymentAction.label === "Pay securely" ? "Pay securely with PayFast" : paymentAction.label}
                     aria-busy={paymentAction.label === "Opening PayFast…" || paymentAction.label === "Checking payment…" || checkingCode}
-                    onClick={() => { if (!isStatic && !paymentAction.disabled && paymentAction.connected && !checkingCode && !discountNeedsCheck) window.dispatchEvent(new CustomEvent(PAYMENT_ACTION_EVENT)) }}>
+                    onClick={() => { if (unappliedCode) { setDiscountError("Apply your discount code or clear it before paying."); return } if (!isStatic && !paymentAction.disabled && paymentAction.connected && !checkingCode && !discountNeedsCheck) window.dispatchEvent(new CustomEvent(PAYMENT_ACTION_EVENT)) }}>
                     {isStatic ? "Pay securely" : paymentAction.label}
                 </button>
                 <p className="mm-checkout-security-note"><LockIcon /> Secure checkout with PayFast</p>
