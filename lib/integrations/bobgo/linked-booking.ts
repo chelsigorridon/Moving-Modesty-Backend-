@@ -136,7 +136,13 @@ export function createLinkedBookingService(database: Database, provider: LinkedB
       const requestId = result.requestId;
       // The new response can omit order.id. Verify its request ID against an
       // exact-order read, rather than accepting an unbound list of prices.
-      const boundOrder = await provider.readOrder(state.job.remoteOrderId!);
+      let boundOrder = await provider.readOrder(state.job.remoteOrderId!);
+      for (const delay of [500, 1000, 2000]) {
+        if (remoteBookingFingerprint(boundOrder) !== remoteHash) throw new LinkedBookingConflict("The Bob Go order changed while comparing couriers. Get a fresh quote.");
+        if (linkedRateRequestMatches(boundOrder, state.job.remoteOrderId!, requestId) || clock() + delay + 8000 > deadline) break;
+        await wait(delay);
+        boundOrder = await provider.readOrder(state.job.remoteOrderId!);
+      }
       if (!linkedRateRequestMatches(boundOrder, state.job.remoteOrderId!, requestId)
         || remoteBookingFingerprint(boundOrder) !== remoteHash) throw new LinkedBookingConflict("The courier quotes could not be matched to this Bob Go order. Compare again; no waybill was requested.");
       for (const delay of [1000, 2000, 4000]) {

@@ -2,6 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readLinkedRates, linkedRateRequestMatches } from "../lib/integrations/bobgo/linked-rates.ts";
 import type { CourierBookingSnapshot } from "../lib/integrations/bobgo/protocol.ts";
+import { remoteBookingFingerprint } from "../lib/integrations/bobgo/linked-booking-policy.ts";
+
+test("calculated volumetric weight does not invalidate rates, but submitted parcel edits do", () => {
+  const parcel = { submitted_length_cm:25, submitted_width_cm:20, submitted_height_cm:3, submitted_weight_kg:0.335 };
+  const order = {id:77,order_fulfillment_presets:{method:"shipment",parcels:[parcel]}};
+  const calculated = structuredClone(order);
+  Object.assign(calculated.order_fulfillment_presets.parcels[0],{submitted_vol_weight_kg:0.3});
+  assert.equal(remoteBookingFingerprint(order),remoteBookingFingerprint(calculated));
+  calculated.order_fulfillment_presets.parcels[0].submitted_weight_kg=0.5;
+  assert.notEqual(remoteBookingFingerprint(order),remoteBookingFingerprint(calculated));
+});
 
 const route = { collection: { kind: "door" }, delivery: { kind: "door" } } as Pick<CourierBookingSnapshot, "collection" | "delivery">;
 const rate = { rate_response_id: 100, provider_slug: "demo-a", provider_name: "Example Courier", service_level_code: "LPF", service_level_name: "Local Priority Flyer (LPF)",
@@ -17,6 +28,14 @@ test("the observed modern rate response needs no order.id and preserves every do
   assert.equal(linkedRateRequestMatches({ id: 77, rate_request_id: 3000 }, "77", 3000), true);
   assert.equal(linkedRateRequestMatches({ id: 88, rate_request_id: 3000 }, "77", 3000), false);
   assert.equal(linkedRateRequestMatches({ id: 77, rate_request_id: 3001 }, "77", 3000), false);
+});
+
+test("order binding accepts nested references but rejects contradictory or absent references", () => {
+  assert.equal(linkedRateRequestMatches({id:77,rate_request:{id:3000}}, "77",3000),true);
+  assert.equal(linkedRateRequestMatches({id:77,rate_request:{rate_request_id:"3000"}}, "77",3000),true);
+  assert.equal(linkedRateRequestMatches({id:77,rate_request_id:3001,rate_request:{id:3000}}, "77",3000),false);
+  assert.equal(linkedRateRequestMatches({id:77,rate_request:{}}, "77",3000),false);
+  assert.equal(linkedRateRequestMatches({id:78,rate_request:{id:3000}}, "77",3000),false);
 });
 
 test("modern waiting follows should_poll even when partial prices are already present", () => {

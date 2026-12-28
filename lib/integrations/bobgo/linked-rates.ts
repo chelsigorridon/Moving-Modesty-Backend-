@@ -10,7 +10,11 @@ const noPoint = (value: unknown) => value === undefined || value === null || val
 
 export function linkedRateRequestMatches(remote: unknown, orderId: string, requestId: number) {
   const order = record(remote);
-  return String(order.id) === orderId && positiveId(order.rate_request_id) && Number(order.rate_request_id) === requestId;
+  const nested = record(order.rate_request);
+  const references = [order.rate_request_id, nested.rate_request_id, nested.id]
+    .filter(value => value !== undefined && value !== null);
+  return String(order.id) === orderId && references.length > 0
+    && references.every(value => positiveId(value) && Number(value) === requestId);
 }
 
 // Bob Go's new_rates_modal response is a flat list per delivery category, not

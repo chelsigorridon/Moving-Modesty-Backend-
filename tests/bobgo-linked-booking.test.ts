@@ -25,6 +25,7 @@ test("linked quotes, booking and timeout reconciliation are isolated and fenced 
   const root = resolve(dirname(fileURLToPath(import.meta.url)), ".."), require = createRequire(import.meta.url);
   const pg = new PGlite(), db = require("drizzle-orm/pglite").drizzle(pg), cache = new Map<string, any>();
   const calls: string[] = [], waits: number[] = [], ratePolls = new Map<string, number>(), remote = new Map<string, any>(), fulfillments = new Map<string, any>(), remoteShipments = new Map<string, any>();
+  const bindingReads = new Map<string, number>();
   let mode = "normal", changeDuringRead: (() => Promise<void>) | undefined, changeDuringShipmentRead: (() => Promise<void>) | undefined;
   const contact = { name: "TEST Sender", email: "sender@example.invalid", phone: "0821234567" };
   const address = { company: "", line1: "10 Example Road", line2: "", suburb: "Example", city: "Cape Town", province: "Western Cape", postalCode: "7800" };
@@ -85,7 +86,16 @@ test("linked quotes, booking and timeout reconciliation are isolated and fenced 
         { id: 90, address: providerAddress, contact_name: "TEST", contact_surname: "Sender", contact_email: contact.email, contact_number: contact.phone },
         { id: 91, address: null, contact_name: "TEST", contact_surname: "Sender", email: contact.email, mobile_number: contact.phone, pickup_point_location_id: 90, pickup_point_provider_slug: "demo-b" },
       ] }; },
-      async readOrder(id: string) { calls.push("readOrder"); const change = changeDuringRead; changeDuringRead = undefined; await change?.(); return structuredClone(remote.get(id)); },
+      async readOrder(id: string) {
+        calls.push("readOrder"); const change = changeDuringRead; changeDuringRead = undefined; await change?.();
+        const result = structuredClone(remote.get(id));
+        if (mode === "delayed-binding" && ratePolls.has(id)) {
+          const count = (bindingReads.get(id) || 0) + 1; bindingReads.set(id, count);
+          if (count < 3) { delete result.rate_request_id; delete result.rate_request; }
+        }
+        if (mode === "nested-binding") delete result.rate_request_id;
+        return result;
+      },
       async readOrderFulfillments(id: string) { calls.push("fulfillments"); return structuredClone(fulfillments.get(id)); },
       async readShipment(id: string) { calls.push("shipmentRead"); const row = structuredClone(remoteShipments.get(id)); const callback = changeDuringShipmentRead; changeDuringShipmentRead = undefined; await callback?.(); return row; },
       async updateOrder(body: any) { calls.push("update"); assert.equal(body.order_items, undefined); assert.equal(body.payment_status, undefined); assert.equal(body.account_id, undefined);
@@ -98,6 +108,7 @@ test("linked quotes, booking and timeout reconciliation are isolated and fenced 
         if (mode === "preference-not-saved") row.order_fulfillment_presets.instructions_collection = "Test collection note";
         return structuredClone(row); },
       async orderRates(body: any) { calls.push("rates"); assert.equal(body.order_id > 0, true); const row = remote.get(String(body.order_id));
+        if (mode === "calculated-volume") row.order_fulfillment_presets.parcels[0].submitted_vol_weight_kg = 0.3;
         const count = body.queue_rates ? 1 : (ratePolls.get(String(body.order_id)) || 0) + 1; ratePolls.set(String(body.order_id), count);
         assert.equal(Boolean(body.queue_rates), body.rate_request_id === undefined, "Polling never queues a fresh calculation");
         const pickup = row.pickup_point_location_id || 0, collectionPoint = row.order_fulfillment_presets.collection_address_book_id === 91 ? 90 : null;
@@ -324,6 +335,30 @@ test("linked quotes, booking and timeout reconciliation are isolated and fenced 
         assert.equal(await localShipment(row), undefined);
       } finally { mode = "normal"; }
       assert.equal(bookings(), before);
+    });
+    await t.test("provider-calculated volumetric weight preserves quotes on the existing order", async () => {
+      const row = await seed(), before = bookings(); mode = "calculated-volume";
+      try {
+        assert.equal((await service.quotes(row.number,parcel,false)).rates.length,2);
+        assert.equal((await localShipment(row)).status,"ready_to_book");
+        assert.equal(bookings(),before);
+      } finally { mode = "normal"; }
+    });
+    await t.test("delayed order binding retries GET only and saves the matched quote", async () => {
+      const row = await seed(), before = bookings(), waitStart = waits.length;
+      mode = "delayed-binding";
+      try {
+        const result = await service.quotes(row.number, parcel, false);
+        assert.equal(result.rates.length, 2);
+        assert.deepEqual(waits.slice(waitStart), [500,1000]);
+        assert.equal(ratePolls.get(row.remoteId),1);
+        assert.equal(bookings(), before);
+      } finally { mode = "normal"; }
+    });
+    await t.test("nested order rate references remain bound through quote validation", async () => {
+      const row = await seed(), before = bookings(); mode = "nested-binding";
+      try { assert.equal((await service.quotes(row.number,parcel,false)).rates.length,2); assert.equal(bookings(),before); }
+      finally { mode = "normal"; }
     });
     await t.test("modern delayed rates wait with backoff and return all services without booking", async () => {
       const row = await seed(), before = bookings(), waitStart = waits.length; mode = "delayed-rates";

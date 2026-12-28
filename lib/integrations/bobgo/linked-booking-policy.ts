@@ -42,10 +42,16 @@ export function linkedOrderMatch(value: unknown, expected: BobGoOrderPayload, sn
 }
 export function remoteBookingFingerprint(value: unknown) {
   const remote = record(value), presets = record(remote.order_fulfillment_presets);
+  // Bob Go fills this derived value while calculating rates. It is not a
+  // sender edit; the submitted dimensions and packed weight remain signed.
+  const parcels = Array.isArray(presets.parcels) ? presets.parcels.map(value => {
+    const { submitted_vol_weight_kg: _calculatedWeight, ...parcel } = record(value);
+    return parcel;
+  }) : presets.parcels;
   return fingerprint(stableOrderPayload({
     ...Object.fromEntries(["id", "account_id", "channel_id", "channel_order_number", "status", "payment_status", "currency", "customer_name", "customer_surname",
       "customer_email", "customer_phone", "buyer_selected_shipping_cost", "delivery_address", "pickup_point_location_id", "pickup_point_provider_slug", "order_items"].map(key => [key, remote[key]])),
-    order_fulfillment_presets: Object.fromEntries(["method", "collection_address_book_id", "parcels", "declared_value", "instructions_collection", "instructions_delivery", "requested_collection_date"].map(key => [key, presets[key]])),
+    order_fulfillment_presets: Object.fromEntries(["method", "collection_address_book_id", "parcels", "declared_value", "instructions_collection", "instructions_delivery", "requested_collection_date"].map(key => [key, key === "parcels" ? parcels : presets[key]])),
   }));
 }
 export function assertNoFulfillments(value: unknown) {
