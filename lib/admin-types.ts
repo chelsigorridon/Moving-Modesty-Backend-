@@ -70,6 +70,7 @@ export type AdminOrder = {
   status: OrderStatus;
   deliveryMethod: "Courier" | "Collection" | "To be confirmed";
   address?: string;
+  personalDelivery?: { canRecord: boolean; blockedReason?: string; deliveredAt?: string; recordedBy?: string };
   deliveryDetails?: {
     revision: number;
     plan: import("./delivery-input").CourierPlan | null;

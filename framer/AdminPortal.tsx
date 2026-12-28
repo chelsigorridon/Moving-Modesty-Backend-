@@ -11,6 +11,35 @@ import {
     type ReactNode,
 } from "react"
 import { addPropertyControls, ControlType, useIsStaticRenderer } from "framer"
+function PersonalDeliveryChoice({ disabled = false, blockedReason, onConfirm }: {
+  disabled?: boolean; blockedReason?: string; onConfirm: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false), [received, setReceived] = useState(false);
+  const [saving, setSaving] = useState(false), [error, setError] = useState("");
+  async function save() {
+    if (!received || saving || disabled) return;
+    setSaving(true); setError("");
+    try { await onConfirm(); setOpen(false); setReceived(false); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Refresh the order before retrying."); }
+    finally { setSaving(false); }
+  }
+  return <div>
+    <p>Delivered it yourself? Complete this order without booking a courier.</p>
+    <button className="mm-admin__secondary-button" type="button" disabled={disabled || saving} aria-expanded={open}
+      onClick={() => { setOpen(!open); setReceived(false); setError(""); }}>Delivered personally by Zarina</button>
+    {blockedReason ? <p className="mm-admin__helper">{blockedReason}</p> : null}
+    {open ? <div role="group" aria-label="Confirm personal delivery">
+      <p>This completes the order. The delivery fee and payment stay unchanged. No waybill or tracking email will be created, and the Bob Go dashboard is unchanged.</p>
+      <label style={{ display: "flex", gap: 10, alignItems: "flex-start", margin: "16px 0" }}><input type="checkbox" checked={received} disabled={saving}
+        style={{ width: 20, height: 20, flexShrink: 0 }} onChange={event => setReceived(event.target.checked)} />I have handed the parcel to the customer.</label>
+      <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+        <button type="button" className="mm-admin__button" disabled={!received || saving || disabled} onClick={save}>{saving ? "Saving…" : "Confirm personal delivery"}</button>
+        <button type="button" className="mm-admin__secondary-button" disabled={saving} onClick={() => { setOpen(false); setReceived(false); }}>Back to courier options</button>
+      </div>
+      {error ? <p role="alert">{error}</p> : null}
+    </div> : null}
+  </div>;
+}
 
 type View = "login" | "dashboard" | "orders" | "products" | "discounts"
 type OrderStatus =
@@ -60,6 +89,7 @@ interface AdminOrder {
     status: OrderStatus
     deliveryMethod: "Courier" | "Collection" | "To be confirmed"
     address?: string
+    personalDelivery?: { canRecord: boolean; blockedReason?: string; deliveredAt?: string; recordedBy?: string }
     deliveryDetails?: DeliveryEditorDetails
     bobGoSync?: { status: string; message?: string; remoteOrderId?: string }
     items: OrderItem[]
@@ -148,7 +178,7 @@ interface ShippingResult {
     packages?: SavedParcelPackage[]
     limited?: boolean
 }
-type ShippingRequest = (order: AdminOrder, action: "quote" | "book" | "refresh" | "waybill" | "save_delivery" | "pickup_points" | "packages" | "cancel_waybill" | "check_cancellation" | "prepare_replacement", payload?: Record<string, unknown>) => Promise<ShippingResult>
+type ShippingRequest = (order: AdminOrder, action: "quote" | "book" | "refresh" | "waybill" | "save_delivery" | "pickup_points" | "packages" | "cancel_waybill" | "check_cancellation" | "prepare_replacement" | "personal_delivery", payload?: Record<string, unknown>) => Promise<ShippingResult>
 type AftersalesRequest = (order: AdminOrder, payload: Record<string, unknown>) => Promise<void>
 type Confirmation = { title: string; description: string; confirmLabel?: string; run: () => void }
 const courierMoney = new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR", minimumFractionDigits: 2 })
@@ -498,7 +528,7 @@ export default function AdminPortal(props: AdminPortalProps) {
         startTransition(() => { setLoading(true); setNotice("") })
         try {
             const changingWaybill = ["cancel_waybill", "check_cancellation", "prepare_replacement"].includes(action)
-            const endpoint = action === "book" ? "book-shipment" : action === "save_delivery" ? "delivery" : changingWaybill ? "shipment-change" : "shipment"
+            const endpoint = action === "personal_delivery" ? "personal-delivery" : action === "book" ? "book-shipment" : action === "save_delivery" ? "delivery" : changingWaybill ? "shipment-change" : "shipment"
             const lookup = action === "pickup_points" || action === "packages"
             const url = action === "packages" ? `${normalizeBaseUrl(apiBaseUrl)}/api/admin/bobgo/packages`
                 : action === "pickup_points" ? `${normalizeBaseUrl(apiBaseUrl)}/api/admin/bobgo/pickup-points?q=${encodeURIComponent(String(payload.query || ""))}`
@@ -516,7 +546,7 @@ export default function AdminPortal(props: AdminPortalProps) {
             startTransition(() => {
                 if (data.order) setSnapshot((current) => ({ ...current, orders: current.orders.map(item => item.id === order.id ? data.order : item) }))
                 if (data.message || data.warning) setNotice(data.warning || data.message)
-                if ((action === "save_delivery" || changingWaybill) && !data.order) setRefresh(current => current + 1)
+                if ((action === "save_delivery" || action === "personal_delivery" || changingWaybill) && !data.order) setRefresh(current => current + 1)
             })
             return data as ShippingResult
         } catch (error) {
@@ -1170,9 +1200,15 @@ function OrdersView({
                             </details>
                         </Detail>
                         <Detail title="Fulfilment">
+                            {selected.personalDelivery?.deliveredAt ? <p><strong>Delivered personally by Zarina</strong><br />{new Intl.DateTimeFormat("en-ZA", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Johannesburg" }).format(new Date(selected.personalDelivery.deliveredAt))} SAST<br />No courier waybill was needed. The Bob Go sales-channel order is unchanged.</p> : null}
                             <p>{selected.deliveryMethod}</p><p>{selected.deliveryMethod === "Collection" ? selected.status === "Collected" ? "The parcel has been handed to the customer." : "Message the customer privately with the collection address and a suitable time." : selected.address || "Delivery address missing. Contact the customer before booking."}</p>
                         </Detail>
-                        {selected.deliveryMethod === "Courier" && selected.shipping &&
+                        {selected.deliveryMethod === "Courier" && selected.paymentStatus === "Paid" && selected.status === "Ready" ? <Detail title="Personal delivery">
+                            <PersonalDeliveryChoice disabled={loading || !selected.personalDelivery?.canRecord}
+                                blockedReason={selected.personalDelivery?.blockedReason}
+                                onConfirm={() => requestShipping(selected, "personal_delivery", { expectedRevision: selected.deliveryDetails?.revision, receivedByCustomer: true }).then(() => undefined)} />
+                        </Detail> : null}
+                        {selected.deliveryMethod === "Courier" && !selected.personalDelivery?.deliveredAt && selected.shipping &&
                             ((selected.paymentStatus === "Paid" && selected.status === "Ready") || ["Booking", "Booked", "Failed"].includes(selected.shipping.status)) ? (
                             <div ref={courierRef} tabIndex={-1} aria-label="Book this order's waybill"><ShippingPanel key={selected.id} order={selected} loading={loading} connection={bobGoConnection} requestShipping={requestShipping} confirm={setConfirmation} /></div>
                         ) : null}

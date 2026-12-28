@@ -35,6 +35,7 @@ import { getOrderSyncConfiguration, orderSyncView } from "./integrations/bobgo/o
 import { getLinkedBookingConfiguration } from "./integrations/bobgo/linked-booking-policy";
 import { cancellationRequested, handedOverStatuses, previousWaybills } from "./integrations/bobgo/waybill-change-policy";
 import { withCollectionOptions } from "./shipping/collection-options";
+import { personalDeliveryBlocker } from "./personal-delivery-policy";
 
 export type { AdminOrder } from "./admin-types";
 export type AdminProduct = {
@@ -228,6 +229,7 @@ export async function getAdminSnapshot(options: { orderNumber?: string; includeP
         status: ordersTable.status,
         paymentStatus: ordersTable.paymentStatus,
         deliveryMethod: ordersTable.deliveryMethod,
+        trackingNumber: ordersTable.trackingNumber,
         subtotal: ordersTable.subtotal,
         discountAmount: ordersTable.discountAmount,
         discountSnapshot: ordersTable.discountSnapshot,
@@ -390,6 +392,8 @@ export async function getAdminSnapshot(options: { orderNumber?: string; includeP
         { ...(savedDoor?.kind === "door" ? { door: savedDoor } : {}), ...(dropOff?.kind === "pickup_point" ? { pickupPoint: dropOff } : {}) });
       const editBlocker = deliveryEditBlocker(order, shipment);
       const history = deliveryHistory.filter(row => row.orderId === order.id);
+      const personalDelivery = history.find(row => row.action === "personal_delivery");
+      const personalBlocker = personalDeliveryBlocker(order, shipment);
       const cancellationPending = cancellationRequested(history, shipment);
       const inSyncScope = syncConfiguration.enabled && order.paymentProvider === `payfast-${syncConfiguration.environment}` && isOrderInSyncScope(order, syncConfiguration);
       const linkedOrder = inSyncScope || syncRows.some(row => row.orderId === order.id && (row.remoteOrderId || row.submittedAt
@@ -493,6 +497,9 @@ export async function getAdminSnapshot(options: { orderNumber?: string; includeP
           action: shipment.courierStatus === "cancelled" && (!linkedOrder || linkedSnapshot?.cancellationConfirmed) ? "prepare_replacement" as const
             : cancellationPending || linkedOrder && shipment.courierStatus === "cancelled" ? "check_cancellation" as const : "cancel_waybill" as const,
         } : undefined } : undefined,
+      personalDelivery: order.deliveryMethod === "courier" ? { canRecord: !personalBlocker,
+        blockedReason: personalBlocker || undefined,
+        deliveredAt: personalDelivery?.createdAt.toISOString(), recordedBy: personalDelivery?.changedBy } : undefined,
       bobGoSync: order.deliveryMethod === "courier" && order.paymentStatus === "paid" ? syncConfiguration.enabled && !inSyncScope
         ? { status: "Excluded from new-order sync", message: "Sync is enabled for new live-paid orders only. This existing or test order is unchanged." }
         : orderSyncView(syncRows.find(row => row.orderId === order.id), inSyncScope, getLinkedBookingConfiguration().enabled) : undefined,
